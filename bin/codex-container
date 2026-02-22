@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+
+set -e
+
+CONFIG_DIR_DEFAULT="${HOME}/.config/codex-container"
+WORKSPACE_DIR="${PWD}"
+CONFIG_DIR="$CONFIG_DIR_DEFAULT"
+PULL_LATEST=false
+SHELL_MODE=false
+ENABLE_PROXY=false
+ENABLE_DATASETTE=false
+PROXY_MODE="${CODEX_PROXY_MODE:-reverse}"
+TARGET_API_URL="${CODEX_TARGET_API_URL:-https://api.openai.com}"
+PROXY_BASE_URL="${CODEX_PROXY_BASE_URL:-}"
+PROXY_DATA_DIR="${CODEX_PROXY_DATA:-}"
+PROXY_PORT="${CODEX_PROXY_PORT:-8080}"
+DATASETTE_PORT="${CODEX_DATASETTE_PORT:-8001}"
+NETWORK_NAME="codex-network"
+PROXY_CONTAINER_NAME="codex-proxy"
+DATASETTE_CONTAINER_NAME="codex-datasette"
+IS_LOGIN_COMMAND=false
+
+show_version() {
+    echo "codex-container ${CODEX_CONTAINER_VERSION:-dev}"
+}
+
+show_usage() {
+    cat << 'EOH'
+Usage: codex-container [OPTIONS] [COMMAND]
+
+Run Codex CLI in a containerized environment.
+
+OPTIONS:
+    -w, --workspace <path>  Set workspace directory (default: current directory)
+    -c, --config <path>     Set config directory (default: ~/.config/codex-container)
+    --proxy                 Enable API logging via reverse proxy
+    --proxy-all             Intercept all traffic via forward proxy
+    --target-api-url <url>  Target API URL for reverse proxy (default: https://api.openai.com)
+    --proxy-base-url <url>  Base URL passed to Codex in reverse mode (default: http://codex-proxy:8080/v1)
+    --proxy-data <path>     Directory for proxy logs (default: ~/.config/codex-container/proxy)
+    --proxy-port <port>     Proxy listen port (default: 8080)
+    --datasette             Start Datasette web UI for logs (implies --proxy)
+    --datasette-port <port> Datasette port (default: 8001)
+    --pull                  Pull latest image before running
+    --shell                 Drop into container shell instead of starting codex
+    --version               Show version
+    -h, --help              Show this help message
+
+COMMAND:
+    Any command to pass to codex (default: interactive mode)
+
+EXAMPLES:
+    codex-container
+    codex-container --pull
+    codex-container -w /path/to/project
+    codex-container "analyze the code"
+    codex-container --shell
+    codex-container --proxy
+    codex-container --proxy-all
+    codex-container --target-api-url https://api.openai.com
+    codex-container --datasette
+    codex-container --version
+    codex-container -- --config /config/.codex/config.toml
+
+EOH
+}
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -w|--workspace)
+            WORKSPACE_DIR="$2"
+            shift 2
+            ;;
+        -c|--config)
+            CONFIG_DIR="$2"
+            shift 2
+            ;;
+        --proxy)
+            ENABLE_PROXY=true
+            shift
+            ;;
+        --proxy-all)
+            ENABLE_PROXY=true
+            PROXY_MODE="forward"
+            shift
+            ;;
+        --target-api-url)
+            TARGET_API_URL="$2"
+            shift 2
+            ;;
+        --proxy-base-url)
+            PROXY_BASE_URL="$2"
+            shift 2
+            ;;
+        --proxy-data)
+            PROXY_DATA_DIR="$2"
+            shift 2
+            ;;
+        --proxy-port)
+            PROXY_PORT="$2"
+            shift 2
+            ;;
+        --datasette)
+            ENABLE_PROXY=true
+            ENABLE_DATASETTE=true
+            shift
+            ;;
+        --datasette-port)
+            DATASETTE_PORT="$2"
+            shift 2
+            ;;
+        --pull)
+            PULL_LATEST=true
+            shift
+            ;;
+        --shell)
+            SHELL_MODE=true
+            shift
+            ;;
+        --version)
+            show_version
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -h|--help)
+            show_usage
+            exit 0
+            ;;
+        *)
+            break
+            ;;
+    esac
+    done
+
+if [[ -z "$PROXY_DATA_DIR" ]]; then
+    PROXY_DATA_DIR="${CONFIG_DIR}/proxy"
+fi
+PROXY_CERTS_DIR="${PROXY_DATA_DIR}/certs"
+
+if [[ $# -gt 0 && "$1" == "login" ]]; then
+    IS_LOGIN_COMMAND=true
+fi
+
+if [[ "$ENABLE_PROXY" == true && "$IS_LOGIN_COMMAND" == true ]]; then
+    echo "Info: skipping proxy for 'codex login' to avoid auth endpoint issues"
+    ENABLE_PROXY=false
+    ENABLE_DATASETTE=false
+fi
+
+mkdir -p "${CONFIG_DIR}"
+
+VERSION="${CODEX_CONTAINER_VERSION:-latest}"
+IMAGE="${CODEX_IMAGE:-nezhar/codex-cli:${VERSION}}"
+PROXY_IMAGE="${CODEX_PROXY_IMAGE:-nezhar/codex-proxy:${VERSION}}"
+DATASETTE_IMAGE="${CODEX_DATASETTE_IMAGE:-nezhar/codex-datasette:${VERSION}}"
+
+if [[ "$PULL_LATEST" == true ]]; then
+    docker pull "$IMAGE"
+fi
+
+DOCKER_ARGS=(
+    --rm -it
+    -e "USER_UID=$(id -u)"
+    -e "USER_GID=$(id -g)"
+    -e "HOME=/config"
+    -v "${WORKSPACE_DIR}:/workspace"
+    -v "${CONFIG_DIR}:/config"
+)
+
+if [[ "$ENABLE_PROXY" == true ]]; then
+    mkdir -p "${PROXY_DATA_DIR}" "${PROXY_CERTS_DIR}"
+
+    if [[ "$PROXY_MODE" != "forward" ]]; then
+        if [[ -z "$PROXY_BASE_URL" ]]; then
+            PROXY_BASE_URL="http://${PROXY_CONTAINER_NAME}:${PROXY_PORT}/v1"
+        fi
+        echo "Starting with API logging enabled (reverse proxy to ${TARGET_API_URL})"
+    else
+        echo "Starting with API logging enabled (forward proxy mode)"
+    fi
+
+    docker network create "$NETWORK_NAME" 2>/dev/null || true
+
+    docker run -d --rm \
+        --name "$PROXY_CONTAINER_NAME" \
+        --network "$NETWORK_NAME" \
+        -v "${PROXY_DATA_DIR}:/proxy/logs" \
+        -v "${PROXY_CERTS_DIR}:/proxy/certs" \
+        -e "TARGET_API_URL=${TARGET_API_URL}" \
+        -e "PROXY_MODE=${PROXY_MODE}" \
+        -e "PROXY_PORT=${PROXY_PORT}" \
+        "$PROXY_IMAGE" 2>/dev/null || true
+
+    if [[ "$ENABLE_DATASETTE" == true ]]; then
+        docker run -d --rm \
+            --name "$DATASETTE_CONTAINER_NAME" \
+            --network "$NETWORK_NAME" \
+            -p "${DATASETTE_PORT}:8001" \
+            -v "${PROXY_DATA_DIR}:/data" \
+            "$DATASETTE_IMAGE" 2>/dev/null || true
+
+        echo "Datasette available at http://localhost:${DATASETTE_PORT}"
+    fi
+
+    sleep 2
+fi
+
+if [[ "$ENABLE_PROXY" == true ]]; then
+    DOCKER_ARGS+=(
+        --network "$NETWORK_NAME"
+        -v "${PROXY_CERTS_DIR}:/mitmproxy:ro"
+    )
+
+    if [[ "$PROXY_MODE" != "forward" ]]; then
+        DOCKER_ARGS+=(
+            -e "OPENAI_BASE_URL=${PROXY_BASE_URL}"
+            -e "OPENAI_API_BASE=${PROXY_BASE_URL}"
+        )
+    else
+        CA_CERT_PATH=""
+        if [[ -f "${PROXY_CERTS_DIR}/mitmproxy-ca-cert.pem" ]]; then
+            CA_CERT_PATH="/mitmproxy/mitmproxy-ca-cert.pem"
+        elif [[ -f "${PROXY_CERTS_DIR}/mitmproxy-ca.pem" ]]; then
+            CA_CERT_PATH="/mitmproxy/mitmproxy-ca.pem"
+        else
+            echo "Warning: mitmproxy CA cert not found yet in ${PROXY_CERTS_DIR}"
+            echo "         HTTPS requests may fail until the cert is generated."
+        fi
+
+        DOCKER_ARGS+=(
+            -e "HTTP_PROXY=http://${PROXY_CONTAINER_NAME}:${PROXY_PORT}"
+            -e "HTTPS_PROXY=http://${PROXY_CONTAINER_NAME}:${PROXY_PORT}"
+        )
+
+        if [[ -n "$CA_CERT_PATH" ]]; then
+            DOCKER_ARGS+=(
+                -e "CURL_CA_BUNDLE=${CA_CERT_PATH}"
+                -e "NODE_EXTRA_CA_CERTS=${CA_CERT_PATH}"
+            )
+        fi
+    fi
+fi
+
+if [[ "$SHELL_MODE" == true ]]; then
+    docker run "${DOCKER_ARGS[@]}" "$IMAGE" /bin/bash
+else
+    if [[ $# -eq 0 ]]; then
+        docker run "${DOCKER_ARGS[@]}" "$IMAGE"
+    elif [[ "$1" == "codex" ]]; then
+        docker run "${DOCKER_ARGS[@]}" "$IMAGE" "$@"
+    else
+        docker run "${DOCKER_ARGS[@]}" "$IMAGE" codex "$@"
+    fi
+fi
+
+if [[ "$ENABLE_PROXY" == true ]]; then
+    echo "Proxy services are still running. To stop them, run:"
+    echo "  docker stop $PROXY_CONTAINER_NAME"
+    if [[ "$ENABLE_DATASETTE" == true ]]; then
+        echo "  docker stop $DATASETTE_CONTAINER_NAME"
+    fi
+fi

@@ -1,0 +1,16 @@
+services:
+  codex-cli:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: "nezhar/codex-cli:${CODEX_CONTAINER_VERSION:-latest}"
+  codex-proxy:
+    build:
+      context: .
+      dockerfile: codex-proxy/Dockerfile
+    image: "nezhar/codex-proxy:${CODEX_CONTAINER_VERSION:-latest}"
+  codex-datasette:
+    build:
+      context: .
+      dockerfile: codex-datasette/Dockerfile
+    image: "nezhar/codex-datasette:${CODEX_CONTAINER_VERSION:-latest}"

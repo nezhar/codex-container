@@ -1,0 +1,51 @@
+#!/bin/bash
+# Bash completion script for codex-container
+# Install to ~/.local/share/bash-completion/completions/codex-container
+# or /etc/bash_completion.d/codex-container (system-wide)
+
+_codex_container_completion() {
+    local cur prev words cword
+    _init_completion || return
+
+    local flags="
+        --workspace -w
+        --config -c
+        --proxy
+        --proxy-all
+        --target-api-url
+        --proxy-base-url
+        --proxy-data
+        --proxy-port
+        --datasette
+        --datasette-port
+        --pull
+        --shell
+        --version
+        --help -h
+    "
+
+    case "$prev" in
+        --workspace|-w|--config|-c|--proxy-data)
+            _filedir -d
+            return 0
+            ;;
+        --target-api-url|--proxy-base-url)
+            COMPREPLY=($(compgen -W "https://api.openai.com http://codex-proxy:8080/v1" -- "$cur"))
+            return 0
+            ;;
+        --proxy-port|--datasette-port)
+            COMPREPLY=($(compgen -W "8001 8080 9090 9001" -- "$cur"))
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "$flags" -- "$cur"))
+        return 0
+    fi
+
+    COMPREPLY=($(compgen -W "$flags" -- "$cur"))
+    return 0
+}
+
+complete -F _codex_container_completion codex-container
